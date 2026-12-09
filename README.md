@@ -178,6 +178,24 @@ Useful fields:
 - `default_currency`: target statement currency (`EUR`, `USD`, `GBP`, ...),
 - `default_account`: account label written into the OFX output.
 
+Optional, for importers that identify the account and check the period
+(without them the output is unchanged):
+
+- `bank_id`: written as the statement's `BANKID` (none by default).
+- `require_account = true`: fail instead of falling back to `PayPal` when
+  `default_account` is not set, so every statement names its account.
+- `period_start`, `period_end` (`YYYY-MM-DD`, both inclusive): the date
+  range the CSV was exported for, written as the statement period
+  (`DTSTART`/`DTEND`) instead of the first and last transaction's date.
+  PayPal's CSV does not record the range it was exported for. Set both or
+  neither; a transaction outside the range — in any currency — fails the
+  conversion (a wrong file or a wrong range). If `dataformat` is not set
+  and the dates read both as day/month and month/day, the conversion asks
+  for `dataformat` rather than check the period on a guess. For an export
+  without any
+  transaction the period is set on the statement, but ofxstatement writes
+  no statement (and so no dates) when there are no transactions.
+
 Existing configurations that already say `plugin = paypal-convert` keep working
 unchanged after upgrade.
 
@@ -233,7 +251,53 @@ fi
 
 PayPal often exports a foreign-currency purchase as a four-row group. The
 plugin collapses the redundant rows and annotates the statement-currency leg
-with `<ORIGCURRENCY>`, so OFX consumers can still display the original amount.
+with its original currency, so OFX consumers can still display the original
+amount.
+
+#### The currency rule
+
+One OFX statement holds **one currency**, the statement currency
+(`default_currency`, or the file's only currency):
+
+- **Every line is in the statement currency.** Rows in any other currency
+  are not in the statement; they belong to that currency's statement
+  (convert the same file again with that `default_currency`).
+- **A purchase in another currency paid from the statement currency**
+  (PayPal's four rows: the foreign charge, its foreign zero conversion, the
+  statement-currency conversion credit and the statement-currency debit)
+  comes out as the two statement-currency rows; the foreign rows are left
+  out. The debit carries the original currency and the exact rate
+  (the debit's `Gross` / the foreign charge's `Gross`, both unsigned) as its
+  `orig_currency`. How that is
+  written depends on ofxstatement: 0.9.4 and later write
+  `<ORIGCURRENCY>` with `<CURRATE>` rounded to four decimals (`1.0023` for
+  12.98 EUR / 12.95 USD); 0.9.3 and earlier write `<ORIG_CURRENCY>` and round
+  it to two (`1.00`).
+- **The other currency's statement** of the same file holds its rows as
+  PayPal lists them (the foreign charge and its zero conversion, and any
+  standalone charge in that currency), without `<ORIGCURRENCY>`.
+- A file with several currencies and no `default_currency` is not converted
+  (see *Multi-currency exports*).
+
+`tests/test_paypal.py` (`CurrencyRule`) pins this with a file holding a
+statement-currency payment, a standalone foreign charge and a conversion
+group.
+
+### Payee and memo format (memo format 1)
+
+Each statement line keeps PayPal's own `Transaction ID` as its `FITID`. The
+payee and memo are written in a fixed format, versioned as
+`MEMO_FORMAT_VERSION` (currently **1**, logged with the plugin version on
+every conversion), so tools that compare or show the memo of a transaction
+they already imported see it unchanged; any change bumps the version and is
+noted in the CHANGELOG.
+
+- `NAME` (payee): the `Name` column, or `Description` when `Name` is empty.
+- `MEMO`: `Column:value` pairs joined with `|`, in this order, for the columns
+  that are not empty: `Description` (left out when it is already the payee),
+  `From Email Address`, `Gross`, `Fee`, `Invoice Number`, `Reference Txn ID`,
+  `Bank Name`. Column names are always the English ones, whatever the CSV's
+  language; values are written as they appear in the CSV (`Gross:-10,00`).
 
 ### Anonymizing a PayPal CSV before sharing it
 
